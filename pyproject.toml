@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "desk-buddy"
+version = "0.1.0"
+description = "Windows 常駐デスクトップアシスタント desk-buddy"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+gui = ["pystray", "Pillow"]
+watch = ["watchdog"]
+dev = ["pytest"]
+build = ["pyinstaller"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

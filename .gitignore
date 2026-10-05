@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+# インストーラーのビルド成果物（packaging/build.ps1 が作る）
+packaging/output/
+
+# Virtual Environment
+.venv/
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+
+# Windows
+Thumbs.db
+desktop.ini
+
+# SQLite
+*.db
+*.db-wal
+*.db-shm
+
+# 端末固有の絶対パス（ユーザー名を含む）が入るため、公開リポジトリに含めない
+hook-config.json
+
+# 個人的な事情や端末の実測値を含む社内向けの設計メモ。公開しない
+PLAN.md
+DESIGN.md
+RESEARCH.md
+PHASE1-ASSISTANT.md
+
+# DB 障害時の退避先（利用者のデータを含むため公開しない）
+.recovery/
+.tmp-diag/
+
+# 開発者の端末だけで一度使った移行スクリプト（端末固有のパスを含む）
+tools/migrate_to_home.py
