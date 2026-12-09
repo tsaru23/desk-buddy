@@ -1,6 +1,6 @@
 ; desk-buddy のインストーラー（Inno Setup 6）
 ;
-;   ISCC.exe /DAppVersion=0.1.0 packaging\desk-buddy.iss
+;   ISCC.exe /DAppVersion=0.2.0 packaging\desk-buddy.iss
 ;
 ; （packaging\build.ps1 が pyproject.toml のバージョンを渡して実行する）
 ; 先に PyInstaller で dist\desk-buddy\ を作っておくこと。
@@ -10,7 +10,7 @@
 ; （アンインストールでも消さない）。
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.2.0"
 #endif
 
 #define AppName "desk-buddy"

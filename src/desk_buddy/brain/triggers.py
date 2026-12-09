@@ -9,10 +9,10 @@ Clippy的な鬱陶しさを避けるための要点は、機能を増やすこ�
     1. トリガーが enabled か
     2. 観測レベルが要求レベル以上か
     3. blind 中でないか
-    4. FLOW 状態でないか
+    4. FLOW 状態でないか（`TriggerDef.wellbeing` のトリガーは通す）
     5. 静音時間帯 / 手動ミュート中でないか
     6. 個別クールダウンが明けているか（`TriggerDef.base_cd_s` 固定）
-    7. 割り込み予算が残っているか
+    7. 割り込み予算が残っているか（`TriggerDef.wellbeing` のトリガーは数えない）
 
 見送った発火（ゲート3〜7で弾かれたもの）は DB に一切書かない。利用者の方針として
 「反応が無いことを無視とは捉えない」ため、反応率の記録・自動無効化の類も行わない。
@@ -45,7 +45,9 @@ _PRIORITY_ORDER: dict[str, int] = {"P0": 0, "P1": 1, "P2": 2}
 #: 「入れ違い」と判定するための各種しきい値（秒）。
 _STUCK_MIN_S = 10 * 60
 _CC_IDLE_MIN_S = 3 * 60
-_LONG_HAUL_MIN_S = 90 * 60
+#: 連続作業がこれを超えたら休憩を勧める。厚生労働省「情報機器作業における
+#: 労働衛生管理のためのガイドライン」の「連続作業は1時間を超えない」に合わせる。
+WORK_BREAK_MIN_S = 60 * 60
 _IDLE_RETURN_MIN_S = 30 * 60
 _TEST_FAIL_MIN_STREAK = 3
 
@@ -59,6 +61,10 @@ class TriggerDef:
     base_cd_s: int
     template: str  # 定型文。str.format は使わない固定文字列
     min_level: str = "META"
+    wellbeing: bool = False
+    """体を守るための声かけ。FLOW 中でも出し、割り込み予算にも数えない。
+    熱中しているときほど休憩を忘れるので、集中を理由に黙ってはいけない。
+    blind・静音時間帯・ミュート・クールダウンには従う。"""
 
 
 @dataclass
@@ -72,7 +78,8 @@ class Context:
     muted_until: float
     quiet_hours: list[tuple[str, str]]
     stuck_since: float | None
-    same_app_since: float | None
+    work_since: float | None
+    """連続作業の開始時刻。5 分以上の離席で None に戻る。アプリの切り替えでは戻らない。"""
     idle_returned_from_s: float | None
     cc_permission_pending: bool
     cc_idle_since: float | None
@@ -105,8 +112,8 @@ def _wants_cc_session_idle(ctx: Context) -> bool:
     return ctx.cc_idle_since is not None and (ctx.now - ctx.cc_idle_since) >= _CC_IDLE_MIN_S
 
 
-def _wants_long_haul(ctx: Context) -> bool:
-    return ctx.same_app_since is not None and (ctx.now - ctx.same_app_since) >= _LONG_HAUL_MIN_S
+def _wants_work_break(ctx: Context) -> bool:
+    return ctx.work_since is not None and (ctx.now - ctx.work_since) >= WORK_BREAK_MIN_S
 
 
 def _wants_idle_return(ctx: Context) -> bool:
@@ -129,7 +136,7 @@ _CONDITIONS: dict[str, Callable[[Context], bool]] = {
     "test_fail_streak": _wants_test_fail_streak,
     "project_resume": _wants_project_resume,
     "cc_session_idle": _wants_cc_session_idle,
-    "long_haul": _wants_long_haul,
+    "work_break": _wants_work_break,
     "idle_return": _wants_idle_return,
     "late_night": _wants_late_night,
 }
@@ -168,10 +175,12 @@ DEFAULT_TRIGGERS: list[TriggerDef] = [
         template="Claude Code の返事、届いてるよ",
     ),
     TriggerDef(
-        id="long_haul",
-        priority="P2",
-        base_cd_s=7200,
-        template="同じ画面がだいぶ長いね、一息つく？",
+        id="work_break",
+        priority="P1",
+        # 休まずに続けている間は、1 時間ごとにもう一度だけ勧める
+        base_cd_s=3600,
+        template="1時間以上続けてるよ。10分くらい離れよう",
+        wellbeing=True,
     ),
     TriggerDef(
         id="idle_return",
@@ -194,7 +203,7 @@ def _parse_hhmm(value: str) -> int:
     return int(hh) * 60 + int(mm)
 
 
-def _in_quiet_hours(now: float, quiet_hours: list[tuple[str, str]]) -> bool:
+def in_quiet_hours(now: float, quiet_hours: list[tuple[str, str]]) -> bool:
     """`now`（unix time）がローカル時刻で静音時間帯に入っているかを判定する。
 
     開始 > 終了 の場合は日をまたぐ範囲（例: "23:00"-"02:00"）として扱う。
@@ -326,11 +335,11 @@ class NudgeEngine:
                         "フロー保護を維持するため発火を抑止します"
                     )
                     continue
-                if signal_state == "FLOW":
+                if signal_state == "FLOW" and not trigger.wellbeing:
                     continue
 
             # ゲート5: 静音時間帯 / 手動ミュート
-            if ctx.now < ctx.muted_until or _in_quiet_hours(ctx.now, ctx.quiet_hours):
+            if ctx.now < ctx.muted_until or in_quiet_hours(ctx.now, ctx.quiet_hours):
                 continue
 
             # ゲート6: 個別クールダウン
@@ -338,7 +347,7 @@ class NudgeEngine:
                 continue
 
             # ゲート7: 割り込み予算
-            if not self._budget.can_fire(trigger.priority):
+            if not trigger.wellbeing and not self._budget.can_fire(trigger.priority):
                 continue
 
             fireable.append(trigger)
@@ -351,7 +360,8 @@ class NudgeEngine:
         fireable.sort(key=lambda t: (_PRIORITY_ORDER.get(t.priority, 99), -t.base_cd_s))
         chosen = fireable[0]
 
-        self._budget.consume(chosen.priority)
+        if not chosen.wellbeing:
+            self._budget.consume(chosen.priority)
         state = self._trigger_state(chosen.id)
         self._store.upsert_trigger_state(
             chosen.id,

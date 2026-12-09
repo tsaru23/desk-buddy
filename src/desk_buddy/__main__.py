@@ -28,7 +28,7 @@ from datetime import date
 from typing import Any
 
 from desk_buddy import resources
-from desk_buddy.app import DeskBuddyApp, display_seconds
+from desk_buddy.app import EYE_REST_GESTURE_S, DeskBuddyApp, display_seconds
 from desk_buddy.single_instance import MUTEX_NAME, AlreadyRunningError, SingleInstance
 
 log = logging.getLogger("desk_buddy")
@@ -114,6 +114,7 @@ def run_gui(app: DeskBuddyApp, duration_s: float | None) -> int:
     # push_temp には渡さず表示側で扱う（渡すと ValueError になる）。
     walk_until = {"t": 0.0}
     WALK_DURATION_S = 3.0
+    eye_rest_until = {"t": 0.0}
 
     def on_tick() -> None:
         now = time.time()
@@ -126,11 +127,16 @@ def run_gui(app: DeskBuddyApp, duration_s: float | None) -> int:
         elif intent.hide_bubble:
             # stuck_loop の吹き出しを、状態が戻ったので早めに閉じる。
             window.hide_bubble()
+        elif intent.eye_rest:
+            # 目を休める合図。声はかけず、しばらく目を閉じて見せるだけ。
+            eye_rest_until["t"] = now + EYE_REST_GESTURE_S
         elif machine.base == "idle" and machine.should_walk(now):
             walk_until["t"] = now + WALK_DURATION_S
 
         display = machine.tick(now)
-        if display == "idle" and now < walk_until["t"]:
+        if display in ("idle", "focus") and now < eye_rest_until["t"]:
+            display = "sleeping"
+        elif display == "idle" and now < walk_until["t"]:
             display = "walking"
         window.set_state(display)
         window.root.after(TICK_INTERVAL_MS, on_tick)

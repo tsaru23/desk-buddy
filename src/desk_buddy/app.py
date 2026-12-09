@@ -36,7 +36,7 @@ from typing import Any, Callable
 from desk_buddy.brain.budget import InterruptBudget
 from desk_buddy.brain.signals import SignalWindow, Signals
 from desk_buddy.brain.summarizer import summarize
-from desk_buddy.brain.triggers import Context, FiredNudge, NudgeEngine
+from desk_buddy.brain.triggers import Context, FiredNudge, NudgeEngine, in_quiet_hours
 from desk_buddy.config import Config
 from desk_buddy.integrations.cc_hooks import CCEventReader, CCState
 from desk_buddy.privacy import ObservationLevel, PrivacyGuard
@@ -57,6 +57,16 @@ IDLE_RETURN_MIN_S = 30 * 60
 
 #: 連続失敗を声かけに使う閾値（triggers.py の test_fail_streak と揃える）。
 FAIL_STREAK_THRESHOLD = 3
+
+#: 入力がこれだけ途切れたら「休憩を取った」とみなし、連続作業の計測を 0 に戻す。
+#: 観測の間隔がこれ以上空いた（スリープなど）ときも同じ扱いにする。
+BREAK_RESET_S = 5 * 60
+
+#: 連続作業がこれだけ続くたびに、目を休める仕草を見せる（20-20-20 ルールの 20 分）。
+EYE_REST_INTERVAL_S = 20 * 60
+
+#: 目を休める仕草（目を閉じる）を見せる長さ。遠くを 20 秒見る目安に合わせる。
+EYE_REST_GESTURE_S = 20.0
 
 #: stuck_loop（10分以上手が止まっている）の吹き出しは長めに表示する。
 STUCK_LOOP_DISPLAY_S = 600.0
@@ -93,6 +103,10 @@ class UiIntent:
 
     hide_bubble: bool = False
     """True なら、表示中の吹き出しを早めに閉じるべき（stuck_loop の早期クローズ用）。"""
+
+    eye_rest: bool = False
+    """True なら、目を休める仕草（目を閉じる）を `EYE_REST_GESTURE_S` 秒見せる。
+    吹き出しは出さず、DB にも書かず、割り込み予算にも数えない。"""
 
 
 class DeskBuddyApp:
@@ -136,7 +150,9 @@ class DeskBuddyApp:
         self._blind_reason: str | None = None
         self._last_signals: Signals | None = None
         self._stuck_since: float | None = None
-        self._same_app_since: float = now
+        self._work_since: float | None = None
+        self._eye_since: float | None = None
+        self._last_signal_ts: float | None = None
         self._idle_returned_from_s: float | None = None
         self._prev_idle_s: float = 0.0
         self._resumed_project: str | None = None
@@ -206,16 +222,27 @@ class DeskBuddyApp:
         app_changed = bool(sig.get("app_changed"))
         saved = bool(sig.get("saved"))
         idle_s = float(sig.get("idle_s", 0.0))
+        ts = float(sig.get("ts", now))
 
         self._signals.add(
-            float(sig.get("ts", now)),
+            ts,
             had_input=had_input,
             app_changed=app_changed,
             saved=saved,
         )
 
-        if app_changed:
-            self._same_app_since = now
+        # 連続作業の計測。アプリを切り替えても続け、5 分以上の離席
+        # （またはスリープなどで観測が途切れた）ときだけ 0 に戻す。
+        gap = ts - self._last_signal_ts if self._last_signal_ts is not None else 0.0
+        self._last_signal_ts = ts
+        if idle_s >= BREAK_RESET_S or gap >= BREAK_RESET_S:
+            self._work_since = None
+            self._eye_since = None
+        if had_input and idle_s < BREAK_RESET_S:
+            if self._work_since is None:
+                self._work_since = ts
+            if self._eye_since is None:
+                self._eye_since = ts
 
         # 長く離席していた状態から入力が戻った瞬間を一度だけ拾う
         if had_input and self._prev_idle_s >= IDLE_RETURN_MIN_S:
@@ -327,7 +354,26 @@ class DeskBuddyApp:
             signals=signals,
             display_s=display_s,
             hide_bubble=hide_bubble,
+            eye_rest=nudge is None and self._eye_rest_due(now),
         )
+
+    def _eye_rest_due(self, now: float) -> bool:
+        """目を休める仕草を見せる時刻になったか。なったら次の 20 分を数え始める。
+
+        仕草だけで声はかけないので、FLOW 中でも出す。観測していないとき、
+        ミュート・静音時間帯、吹き出しを出している間は出さない（次のティックへ回す）。
+        """
+        if self._eye_since is None or (now - self._eye_since) < EYE_REST_INTERVAL_S:
+            return False
+        if self._blind or self._guard.level is ObservationLevel.OFF:
+            return False
+        if now < self._muted_until or now < self._bubble_until:
+            return False
+        quiet = [tuple(q) for q in self._config.get("quiet_hours", [])]
+        if in_quiet_hours(now, quiet):
+            return False
+        self._eye_since = now
+        return True
 
     def _evaluate(self, now: float, signals: Signals) -> FiredNudge | None:
         cc_idle_elapsed = self._cc_state.idle_since
@@ -357,7 +403,7 @@ class DeskBuddyApp:
             muted_until=self._muted_until,
             quiet_hours=[tuple(q) for q in self._config.get("quiet_hours", [])],
             stuck_since=self._stuck_since,
-            same_app_since=self._same_app_since,
+            work_since=self._work_since,
             idle_returned_from_s=self._idle_returned_from_s,
             cc_permission_pending=announce_permission,
             # CCState は「Stop からの経過秒」を返すが Context は時刻を期待するので変換する

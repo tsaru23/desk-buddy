@@ -10,8 +10,8 @@
 2. 「出てはいけない場面で出ない」ことを確認する（こちらが設計の本体）
 
 センサースレッドは動かさない（`app.start()` を呼ばない）。動かすと
-ウィンドウ切り替えのたびに `same_app_since` が現在時刻に戻ってしまい、
-「同じ画面に 90 分」の条件を保てないため。
+実際の入力や離席で `work_since`（連続作業の開始時刻）が動いてしまい、
+「1 時間続けて作業」の条件を保てないため。
 
     python tools/demo_triggers.py
     python tools/demo_triggers.py --no-gui     吹き出しを出さず結果だけ
@@ -105,16 +105,18 @@ def arm_cc_session_idle(app: DeskBuddyApp, now: float) -> None:
     app._cc_state._stopped_at -= 200                # 応答から 200 秒経ったことにする
 
 
-def arm_long_haul(app: DeskBuddyApp, now: float) -> None:
-    app._same_app_since = now - 91 * 60
+def arm_work_break(app: DeskBuddyApp, now: float) -> None:
+    app._work_since = now - 61 * 60
 
 
 def arm_idle_return(app: DeskBuddyApp, now: float) -> None:
     app._idle_returned_from_s = 32 * 60
 
 
-def noop(app: DeskBuddyApp, now: float) -> None:
-    return None
+def arm_late_night(app: DeskBuddyApp, now: float) -> None:
+    # 判定時刻を翌日 0:30 に飛ばすので、その間は休んでいた扱いにする
+    # （実際には観測の空白で連続作業の計測が 0 に戻る）。
+    app._work_since = None
 
 
 #: (見出し, 期待するトリガー, 仕込み, 判定に使う時刻)
@@ -124,9 +126,9 @@ SCENARIOS: list[tuple[str, str, Callable[[DeskBuddyApp, float], None], Callable[
     ("テストが 3 回続けて失敗",     "test_fail_streak", arm_test_fail_streak, time.time),
     ("7 日ぶりのプロジェクト",      "project_resume",   arm_project_resume,   time.time),
     ("Claude Code の返事を 3 分放置", "cc_session_idle", arm_cc_session_idle,  time.time),
-    ("同じ画面に 90 分",            "long_haul",        arm_long_haul,        time.time),
+    ("1 時間続けて作業",            "work_break",       arm_work_break,       time.time),
     ("30 分以上の離席から復帰",     "idle_return",      arm_idle_return,      time.time),
-    ("0 時を回った",                "late_night",       noop,                 lambda: _at_local(0, 30, days=1)),
+    ("0 時を回った",                "late_night",       arm_late_night,       lambda: _at_local(0, 30, days=1)),
 ]
 
 
@@ -234,7 +236,7 @@ def run_firing(gui: bool) -> int:
 def _ctx(now: float, **over: object) -> Context:
     base = dict(
         now=now, signals=None, blind=False, observation_level="META",
-        muted_until=0.0, quiet_hours=[], stuck_since=None, same_app_since=None,
+        muted_until=0.0, quiet_hours=[], stuck_since=None, work_since=None,
         idle_returned_from_s=None, cc_permission_pending=False, cc_idle_since=None,
         test_fail_streak=0, resumed_project=None,
     )

@@ -141,10 +141,72 @@ def test_only_one_bubble_at_a_time(app: DeskBuddyApp) -> None:
     assert app.tick(1_000_003.0).nudge is None
 
 
-def test_same_app_since_resets_on_window_change(app: DeskBuddyApp) -> None:
-    _feed(app, 1, had_input=True, app_changed=True)
-    app.tick(1_000_500.0)
-    assert app._same_app_since == pytest.approx(1_000_500.0)
+def test_work_since_keeps_counting_across_app_switches(app: DeskBuddyApp) -> None:
+    """アプリを行き来しても連続作業の計測は 0 に戻らない（以前の long_haul の穴）."""
+    _feed(app, 1, had_input=True)
+    _feed(app, 1, had_input=True, app_changed=True, t0=1_000_002.0)
+    _feed(app, 1, had_input=True, app_changed=True, t0=1_000_004.0)
+    app.tick(1_000_005.0)
+    assert app._work_since == pytest.approx(1_000_000.0)
+
+
+def test_work_since_resets_after_five_minute_break(app: DeskBuddyApp) -> None:
+    _feed(app, 1, had_input=True)
+    _feed(app, 1, had_input=False, idle_s=300.0, t0=1_000_300.0)
+    app.tick(1_000_301.0)
+    assert app._work_since is None
+    _feed(app, 1, had_input=True, t0=1_000_310.0)
+    app.tick(1_000_311.0)
+    assert app._work_since == pytest.approx(1_000_310.0)
+
+
+def test_work_since_resets_after_sleep_gap(app: DeskBuddyApp) -> None:
+    """スリープで観測が途切れたら、その間は休んでいたとみなす."""
+    _feed(app, 1, had_input=True)
+    _feed(app, 1, had_input=True, t0=1_003_600.0)  # 1 時間観測が無かった
+    app.tick(1_003_601.0)
+    assert app._work_since == pytest.approx(1_003_600.0)
+
+
+def _work_continuously(app: DeskBuddyApp, minutes: int, t0: float = 1_000_000.0) -> float:
+    """1 分ごとに入力のある観測を流し込み、最後の時刻を返す."""
+    for m in range(minutes + 1):
+        _feed(app, 1, had_input=True, t0=t0 + m * 60.0)
+    return t0 + minutes * 60.0
+
+
+def test_work_break_fires_after_one_hour_even_in_flow(app: DeskBuddyApp, monkeypatch) -> None:
+    end = _work_continuously(app, 61)
+    monkeypatch.setattr(
+        type(app._signals), "snapshot",
+        lambda self, now: type("S", (), {"state": "FLOW", "active_ratio": 1.0})(),
+    )
+    intent = app.tick(end + 1.0)
+    assert intent.nudge is not None
+    assert intent.nudge.trigger_id == "work_break"
+
+
+def test_work_break_does_not_fire_before_one_hour(app: DeskBuddyApp) -> None:
+    end = _work_continuously(app, 55)
+    intent = app.tick(end + 1.0)
+    assert intent.nudge is None or intent.nudge.trigger_id != "work_break"
+
+
+def test_eye_rest_gesture_every_twenty_minutes(app: DeskBuddyApp) -> None:
+    end = _work_continuously(app, 19)
+    assert app.tick(end + 1.0).eye_rest is False
+    end = _work_continuously(app, 2, t0=end + 60.0)
+    first = app.tick(end + 1.0)
+    assert first.eye_rest is True
+    assert first.nudge is None  # 仕草だけで、吹き出しは出さない
+    # 直後にはもう出ない（次の 20 分を数え始める）
+    assert app.tick(end + 2.0).eye_rest is False
+
+
+def test_eye_rest_not_shown_while_blind(app: DeskBuddyApp) -> None:
+    end = _work_continuously(app, 21)
+    app._blind = True
+    assert app.tick(end + 1.0).eye_rest is False
 
 
 def test_cc_idle_elapsed_is_converted_to_timestamp(app: DeskBuddyApp, monkeypatch) -> None:
